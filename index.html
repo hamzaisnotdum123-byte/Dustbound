@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#172327">
+<title>Dustbound — Ride the Ridge</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, -apple-system, Segoe UI, sans-serif; }
+  * { box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #172327; }
+  body { display: grid; place-items: center; }
+  #game { position: relative; width: min(100vw, 150vh); height: min(100vh, 66.667vw); min-height: 280px; overflow: hidden; background: #a8d1c9; }
+  canvas { display: block; width: 100%; height: 100%; }
+  .hud { position: absolute; inset: 14px 16px auto; display: flex; justify-content: space-between; gap: 8px; pointer-events: none; }
+  .stat { min-width: 90px; padding: 8px 12px; border: 1px solid #ffffff50; border-radius: 12px; background: #172327c9; color: #f5f0d7; text-align: center; box-shadow: 0 4px 14px #17232724; }
+  .stat small { display: block; color: #c3d6c6; font-size: 10px; font-weight: 800; letter-spacing: .14em; }
+  .stat b { font-size: 19px; font-variant-numeric: tabular-nums; }
+  .overlay { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; background: #10212480; }
+  .card { width: min(440px, 94%); padding: 26px; border: 1px solid #ffffff55; border-radius: 22px; background: #172327ed; color: #f5f0d7; text-align: center; box-shadow: 0 16px 55px #10212455; }
+  h1 { margin: 0 0 4px; color: #ffd166; font-size: clamp(32px, 7vw, 52px); line-height: 1; letter-spacing: -.06em; }
+  .tag { margin: 0 0 18px; color: #b7d1c0; font-size: 12px; font-weight: 900; letter-spacing: .2em; text-transform: uppercase; }
+  .desc { margin: 10px 0 20px; color: #e0e7d4; line-height: 1.55; }
+  button { border: 0; border-radius: 12px; font: inherit; font-weight: 900; cursor: pointer; touch-action: none; }
+  .go { min-width: 190px; padding: 13px 20px; background: #ffd166; color: #172327; box-shadow: 0 4px 0 #c18b26; }
+  .go:active { transform: translateY(2px); box-shadow: 0 2px 0 #c18b26; }
+  .help { margin-top: 16px; color: #a9c5b4; font-size: 12px; line-height: 1.7; }
+  .hidden { display: none; }
+  .touch { position: absolute; inset: auto 14px 14px; display: flex; justify-content: space-between; align-items: end; pointer-events: none; }
+  .pad { display: flex; gap: 8px; }
+  .touch button { width: 58px; height: 52px; border: 1px solid #ffffff66; background: #172327b8; color: #fff4d2; font-size: 19px; pointer-events: auto; }
+  .touch button:active, .touch button.down { background: #ffd166; color: #172327; }
+  @media (pointer:fine) { .touch { opacity: .48; } .touch:hover { opacity: 1; } }
+  @media (max-height: 420px) { .hud { inset: 7px 9px auto; } .stat { padding: 4px 8px; } .stat b { font-size: 15px; } .touch { inset: auto 8px 8px; } .touch button { height: 42px; } .card { padding: 15px; } .help { margin-top: 8px; } }
+</style>
+</head>
+<body>
+<main id="game" aria-label="Dustbound dirt bike game">
+  <canvas id="canvas"></canvas>
+  <div class="hud">
+    <div class="stat"><small>DISTANCE</small><b id="distance">0 m</b></div>
+    <div class="stat"><small>COINS</small><b id="coins">0</b></div>
+    <div class="stat"><small>BEST</small><b id="best">0 m</b></div>
+  </div>
+  <section id="intro" class="overlay">
+    <div class="card">
+      <h1>DUSTBOUND</h1><p class="tag">Ride the ridge</p>
+      <p class="desc">Find your rhythm, launch off the hills, and land your flips clean. The trail keeps going — how far can you ride?</p>
+      <button class="go" id="start">START RIDING</button>
+      <div class="help">W / ↑ accelerate · S / ↓ brake · SPACE jump<br>A / D or ← / → rotate in the air</div>
+    </div>
+  </section>
+  <section id="crash" class="overlay hidden">
+    <div class="card">
+      <h1>WIPEOUT!</h1><p class="tag">The trail won this round</p>
+      <p class="desc" id="result">Distance: 0 m</p>
+      <button class="go" id="again">RIDE AGAIN</button>
+      <div class="help">Tip: bring the bike level before your wheels touch down.</div>
+    </div>
+  </section>
+  <div class="touch" aria-label="Touch controls">
+    <div class="pad">
+      <button data-key="brake" aria-label="Brake">◀</button>
+      <button data-key="throttle" aria-label="Accelerate">▶</button>
+    </div>
+    <div class="pad">
+      <button data-key="left" aria-label="Rotate backward">↶</button>
+      <button data-key="jump" aria-label="Jump">⬆</button>
+      <button data-key="right" aria-label="Rotate forward">↷</button>
+    </div>
+  </div>
+</main>
+<script>
+(() => {
+  'use strict';
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+  const ui = {
+    intro: document.getElementById('intro'), crash: document.getElementById('crash'),
+    distance: document.getElementById('distance'), coins: document.getElementById('coins'),
+    best: document.getElementById('best'), result: document.getElementById('result')
+  };
+  const keys = { throttle: false, brake: false, jump: false, left: false, right: false };
+  const bestKey = 'dustbound-best-v1';
+  let best = Number(localStorage.getItem(bestKey)) || 0;
+  let width = 0, height = 0, dpr = 1, last = 0, running = false, crashed = false;
+  let player, cameraX = 0, collected = new Set(), sparks = [], scoreCoins = 0, distance = 0;
+  ui.best.textContent = `${best} m`;
+
+  function resize() {
+    const r = canvas.getBoundingClientRect();
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    width = r.width; height = r.height;
+    canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function ground(x) {
+    const h = height * .70;
+    return h + Math.sin(x * .0042) * 40 + Math.sin(x * .0105 + 1.3) * 17 +
+      Math.sin(x * .00135 + 2.1) * 46 + Math.sin(x * .020 + .4) * 4;
+  }
+  function slope(x) { return (ground(x + 2) - ground(x - 2)) / 4; }
+  function newRide() {
+    const x = 120;
+    player = { x, y: ground(x) - 25, vy: 0, speed: 0, angle: Math.atan(slope(x)), spin: 0, grounded: true, jumpHeld: false };
+    cameraX = 0; collected = new Set(); sparks = []; scoreCoins = 0; distance = 0; crashed = false; running = true;
+    ui.coins.textContent = '0'; ui.distance.textContent = '0 m';
+    ui.intro.classList.add('hidden'); ui.crash.classList.add('hidden');
+    last = performance.now();
+  }
+  function pressJump() {
+    if (running && player.grounded && !keys.jump) {
+      player.vy = -480 - Math.min(player.speed, 240) * .22;
+      player.grounded = false;
+      player.spin = 0;
+    }
+    keys.jump = true;
+  }
+  function actionKey(e, down) {
+    const k = e.key.toLowerCase();
+    if (['arrowup','arrowdown','arrowleft','arrowright',' ','w','a','s','d'].includes(k)) e.preventDefault();
+    if (k === 'w' || k === 'arrowup') keys.throttle = down;
+    if (k === 's' || k === 'arrowdown') keys.brake = down;
+    if (k === 'a' || k === 'arrowleft') keys.left = down;
+    if (k === 'd' || k === 'arrowright') keys.right = down;
+    if (k === ' ' && down && !keys.jump) pressJump();
+    if (k === ' ' && !down) keys.jump = false;
+  }
+  window.addEventListener('keydown', e => actionKey(e, true));
+  window.addEventListener('keyup', e => actionKey(e, false));
+  document.querySelectorAll('.touch button').forEach(button => {
+    const key = button.dataset.key;
+    const down = e => { e.preventDefault(); button.classList.add('down'); if (key === 'jump') pressJump(); else keys[key] = true; };
+    const up = e => { e.preventDefault(); button.classList.remove('down'); if (key === 'jump') keys.jump = false; else keys[key] = false; };
+    button.addEventListener('pointerdown', down);
+    button.addEventListener('pointerup', up);
+    button.addEventListener('pointercancel', up);
+    button.addEventListener('lostpointercapture', up);
+  });
+  document.getElementById('start').addEventListener('click', newRide);
+  document.getElementById('again').addEventListener('click', newRide);
+
+  function crash() {
+    if (crashed) return;
+    crashed = true; running = false;
+    distance = Math.max(0, Math.floor((player.x - 120) / 10));
+    if (distance > best) { best = distance; localStorage.setItem(bestKey, String(best)); }
+    ui.best.textContent = `${best} m`;
+    ui.result.textContent = `You rode ${distance} m and collected ${scoreCoins} coins.`;
+    ui.crash.classList.remove('hidden');
+  }
+  function update(dt) {
+    const g = ground(player.x);
+    if (keys.throttle) player.speed += 260 * dt;
+    else player.speed -= 24 * dt;
+    if (keys.brake) player.speed -= 410 * dt;
+    player.speed = Math.max(0, Math.min(390, player.speed));
+    player.x += player.speed * dt;
+    const newGround = ground(player.x);
+    if (player.grounded) {
+      player.y = newGround - 25;
+      player.angle = Math.atan(slope(player.x));
+      if (keys.jump && !player.jumpHeld) pressJump();
+      if (slope(player.x) < -.48 && player.speed > 130) {
+        player.grounded = false;
+        player.vy = -Math.min(220, player.speed * .42);
+        player.spin = 0;
+      }
+    }
+    player.jumpHeld = keys.jump;
+    if (!player.grounded) {
+      player.vy += 1000 * dt;
+      player.y += player.vy * dt;
+      const turn = (keys.left ? -1 : 0) + (keys.right ? 1 : 0);
+      player.angle += turn * 3.6 * dt;
+      player.spin += turn * 3.6 * dt;
+      const floor = ground(player.x) - 25;
+      if (player.y >= floor && player.vy > 0) {
+        player.y = floor;
+        const nearest = Math.round(player.angle / (Math.PI * 2)) * Math.PI * 2;
+        const landingTilt = Math.abs(player.angle - nearest);
+        if (landingTilt > .8 || Math.abs(slope(player.x)) > 1.15) { crash(); return; }
+        player.grounded = true; player.vy = 0; player.angle = Math.atan(slope(player.x));
+        const flips = Math.floor(Math.abs(player.spin) / (Math.PI * 2));
+        if (flips) {
+          scoreCoins += flips * 3;
+          ui.coins.textContent = String(scoreCoins);
+          for (let i = 0; i < flips * 5; i++) sparks.push({ x: player.x, y: player.y, vx: (Math.random() - .5) * 170, vy: -Math.random() * 200, life: .7, color: i % 2 ? '#ffd166' : '#f4f1de' });
+        }
+        player.spin = 0;
+      }
+    }
+    cameraX = Math.max(0, player.x - width * .30);
+    distance = Math.max(0, Math.floor((player.x - 120) / 10));
+    ui.distance.textContent = `${distance} m`;
+    const first = Math.max(0, Math.floor((cameraX - 100) / 240));
+    const lastCoin = Math.floor((cameraX + width + 200) / 240);
+    for (let i = first; i <= lastCoin; i++) {
+      const cx = 260 + i * 240;
+      if (collected.has(i) || Math.abs(player.x - cx) > 30) continue;
+      if (Math.abs(player.y - (ground(cx) - 98)) < 72) {
+        collected.add(i); scoreCoins++; ui.coins.textContent = String(scoreCoins);
+        sparks.push({ x: cx, y: ground(cx) - 98, vx: 0, vy: -90, life: .5, color: '#ffd166' });
+      }
+    }
+    sparks = sparks.filter(p => p.life > 0);
+    for (const p of sparks) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 180 * dt; p.life -= dt; }
+  }
+  function pathTerrain() {
+    const start = Math.floor((cameraX - 20) / 5) * 5;
+    ctx.beginPath(); ctx.moveTo(start - cameraX, height + 40);
+    for (let x = start; x <= cameraX + width + 20; x += 5) ctx.lineTo(x - cameraX, ground(x));
+    ctx.lineTo(width + 30, height + 40); ctx.closePath();
+    const fill = ctx.createLinearGradient(0, height * .55, 0, height);
+    fill.addColorStop(0, '#657d4a'); fill.addColorStop(1, '#344838');
+    ctx.fillStyle = fill; ctx.fill();
+    ctx.beginPath();
+    for (let x = start; x <= cameraX + width + 20; x += 5) {
+      const sx = x - cameraX;
+      if (x === start) ctx.moveTo(sx, ground(x)); else ctx.lineTo(sx, ground(x));
+    }
+    ctx.strokeStyle = '#d5a85b'; ctx.lineWidth = 5; ctx.stroke();
+    ctx.strokeStyle = '#e7cc88'; ctx.lineWidth = 1.5; ctx.stroke();
+  }
+  function drawBackground() {
+    const sky = ctx.createLinearGradient(0, 0, 0, height);
+    sky.addColorStop(0, '#8fc8c0'); sky.addColorStop(.64, '#d6d49e'); sky.addColorStop(1, '#efc77d');
+    ctx.fillStyle = sky; ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = '#f6d881';
+    ctx.beginPath(); ctx.arc(width * .78, height * .19, Math.min(width, height) * .065, 0, Math.PI * 2); ctx.fill();
+    for (let layer = 0; layer < 3; layer++) {
+      const base = height * (.53 + layer * .07);
+      ctx.beginPath(); ctx.moveTo(0, height);
+      for (let x = 0; x <= width + 10; x += 10) {
+        const wx = x + cameraX * (.09 + layer * .07);
+        const y = base + Math.sin(wx * (.003 + layer * .0007) + layer) * (28 + layer * 12) + Math.sin(wx * .008) * 8;
+        ctx.lineTo(x, y);
+      }
+      ctx.lineTo(width, height); ctx.closePath();
+      ctx.fillStyle = ['#89aaa0','#688d79','#506f59'][layer]; ctx.fill();
+    }
+    ctx.fillStyle = '#f0d08a';
+    for (let i = 0; i < 10; i++) {
+      const x = ((i * 181 - cameraX * .16) % (width + 100) + width + 100) % (width + 100) - 30;
+      const y = height * (.43 + (i % 3) * .035);
+      ctx.beginPath(); ctx.ellipse(x, y, 13 + i % 4 * 3, 3, -.15, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  function drawCoins() {
+    const first = Math.max(0, Math.floor((cameraX - 100) / 240));
+    const end = Math.floor((cameraX + width + 200) / 240);
+    for (let i = first; i <= end; i++) {
+      if (collected.has(i)) continue;
+      const x = 260 + i * 240 - cameraX, y = ground(260 + i * 240) - 98;
+      ctx.save(); ctx.translate(x, y);
+      ctx.fillStyle = '#ffd166'; ctx.strokeStyle = '#fff0b3'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(0, 0, 10, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#a96722'; ctx.font = 'bold 12px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('$', 0, 1);
+      ctx.restore();
+    }
+  }
+  function drawBike() {
+    const sx = player.x - cameraX, sy = player.y;
+    ctx.save(); ctx.translate(sx, sy); ctx.rotate(player.angle);
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#26363a'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(-24, 11, 12, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(29, 11, 12, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = '#f4f1de'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(-24, 11, 5, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(29, 11, 5, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = '#e46b42'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.moveTo(-24, 11); ctx.lineTo(-8, -8); ctx.lineTo(9, 10); ctx.lineTo(-24, 11); ctx.moveTo(-8, -8); ctx.lineTo(29, 11); ctx.lineTo(9, 10); ctx.stroke();
+    ctx.strokeStyle = '#f4f1de'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(-8, -8); ctx.lineTo(-15, -20); ctx.moveTo(29, 11); ctx.lineTo(35, -13); ctx.lineTo(42, -17); ctx.moveTo(-15, -20); ctx.lineTo(-5, -20); ctx.stroke();
+    ctx.strokeStyle = '#26363a'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.moveTo(-8, -9); ctx.lineTo(2, -28); ctx.lineTo(16, -23); ctx.lineTo(19, -9); ctx.stroke();
+    ctx.fillStyle = '#ffd166'; ctx.beginPath(); ctx.arc(4, -34, 8, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#26363a'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(4, -26); ctx.lineTo(11, -9); ctx.moveTo(9, -18); ctx.lineTo(24, -14); ctx.moveTo(10, -9); ctx.lineTo(20, 1); ctx.stroke();
+    ctx.restore();
+  }
+  function draw() {
+    drawBackground(); pathTerrain(); drawCoins();
+    for (const p of sparks) {
+      ctx.globalAlpha = Math.max(0, p.life / .7); ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x - cameraX, p.y, 3, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1; drawBike();
+    if (running && !keys.throttle) {
+      ctx.fillStyle = '#17232799'; ctx.font = '700 12px system-ui'; ctx.textAlign = 'center';
+      ctx.fillText('HOLD ▶ TO PICK UP SPEED', width / 2, height - 23);
+    }
+  }
+  function frame(now) {
+    const dt = Math.min((now - last) / 1000 || 0, .033); last = now;
+    if (running) update(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+  player = { x: 120, y: ground(120) - 25, vy: 0, speed: 0, angle: 0, spin: 0, grounded: true, jumpHeld: false };
+  draw();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
